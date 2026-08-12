@@ -2,6 +2,8 @@ import json
 import pprint
 import threading
 import time as ttime
+import uuid
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -278,6 +280,7 @@ def test_authenticate_websocket_first_message_accepts_valid_api_key(sqlite_sessi
 
     assert result is not None
     assert result.uuid == principal.uuid
+    assert set(result.scopes) == {"read:status"}
 
 
 def test_authenticate_websocket_first_message_rejects_bad_api_key(sqlite_session):
@@ -312,3 +315,76 @@ def test_authenticate_websocket_first_message_rejects_bad_api_key(sqlite_session
         assert _auth.authenticate_websocket_first_message(ws, {"type": "auth", "api_key": "not-hex"}) is None
     finally:
         auth_mod.get_sessionmaker = saved
+
+
+def test_authenticate_websocket_first_message_access_token_preserves_user_scopes():
+    """A websocket first-message access token should produce a principal with
+    non-empty API scopes for known users."""
+    api_access_manager = MagicMock()
+    api_access_manager.get_user_scopes.return_value = {"read:monitor", "read:status"}
+    api_access_manager.get_user_roles.return_value = {"user"}
+
+    settings = MagicMock()
+    settings.secret_keys = ["hmac"]
+    settings.authentication_provider_names = ["toy"]
+
+    ws = _fake_ws_with_deps(
+        api_access_manager=api_access_manager,
+        authenticators={"toy": MagicMock()},
+        settings=settings,
+    )
+
+    access_token = _auth.create_access_token(
+        data={
+            "sub": uuid.uuid4().hex,
+            "sub_typ": "user",
+            "ids": [{"id": "bob", "idp": "toy"}],
+            "scp": ["read:queue"],
+        },
+        secret_key=settings.secret_keys[0],
+        expires_delta=timedelta(minutes=5),
+    )
+
+    principal = _auth.authenticate_websocket_first_message(
+        ws, {"type": "auth", "access_token": access_token}
+    )
+
+    assert principal is not None
+    assert principal.scopes is not None
+    assert set(principal.scopes) == {"read:monitor", "read:status"}
+
+
+def test_get_current_principal_websocket_bearer_token_enforces_scopes():
+    """Bearer-authenticated websocket requests should satisfy required scopes
+    when username/password login produced a valid access token."""
+    api_access_manager = MagicMock()
+    api_access_manager.get_user_scopes.return_value = {"read:monitor", "read:status"}
+    api_access_manager.get_user_roles.return_value = {"user"}
+
+    settings = MagicMock()
+    settings.secret_keys = ["hmac"]
+    settings.authentication_provider_names = ["toy"]
+
+    ws = _fake_ws_with_deps(
+        api_access_manager=api_access_manager,
+        authenticators={"toy": MagicMock()},
+        settings=settings,
+    )
+
+    access_token = _auth.create_access_token(
+        data={
+            "sub": uuid.uuid4().hex,
+            "sub_typ": "user",
+            "ids": [{"id": "bob", "idp": "toy"}],
+            "scp": ["read:queue"],
+        },
+        secret_key=settings.secret_keys[0],
+        expires_delta=timedelta(minutes=5),
+    )
+    ws.headers = {"host": "localhost:8000", "Authorization": f"Bearer {access_token}"}
+
+    principal = _auth.get_current_principal_websocket(websocket=ws, scopes=["read:monitor"])
+
+    assert principal is not None
+    assert principal.scopes is not None
+    assert "read:monitor" in principal.scopes
