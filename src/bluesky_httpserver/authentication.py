@@ -509,12 +509,17 @@ def get_current_principal_websocket(
     if not access_token and not api_key:
         return None
 
+    decoded_access_token = None
+    if access_token:
+        decoded_access_token = decode_token(access_token, settings.secret_keys, settings.authenticator)
+
     principal = None
     try:
         principal = get_current_principal(
             request=websocket,
             security_scopes=security_scopes,
             access_token=access_token,
+            decoded_access_token=decoded_access_token,
             api_key=api_key,
             settings=settings,
             authenticators=authenticators,
@@ -556,12 +561,17 @@ def authenticate_websocket_first_message(websocket, message):
     if not api_key and not access_token:
         return None
 
+    decoded_access_token = None
+    if access_token:
+        decoded_access_token = decode_token(access_token, settings.secret_keys, settings.authenticator)
+
     security_scopes = SecurityScopes(scopes=[])
     try:
         return get_current_principal(
             request=websocket,
             security_scopes=security_scopes,
             access_token=access_token,
+            decoded_access_token=decoded_access_token,
             api_key=api_key,
             settings=settings,
             authenticators=authenticators,
